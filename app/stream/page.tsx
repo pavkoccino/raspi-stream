@@ -1,41 +1,128 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 
 export default function StreamPage() {
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [isFullscreen, setIsFullscreen] = useState(false);
     const [streamStatus, setStreamStatus] = useState<'connecting' | 'connected' | 'error'>('connecting');
+    const [retryCount, setRetryCount] = useState(0);
     const videoRef = useRef<HTMLImageElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
+    const retryTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+    const loadTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
+    const MAX_RETRY_ATTEMPTS = 5;
+    const RETRY_DELAY = 2000; // 2 seconds
+    const LOAD_TIMEOUT = 10000; // 10 seconds
+
+    // Force refresh the stream with cache busting
+    const refreshStream = useCallback(() => {
+        const img = videoRef.current;
+        if (!img) return;
+
+        // Clear any existing timeouts
+        if (loadTimeoutRef.current) {
+            clearTimeout(loadTimeoutRef.current);
+        }
+
+        setIsLoading(true);
+        setStreamStatus('connecting');
+        setError(null);
+
+        // Create a completely new URL with multiple cache-busting parameters
+        const baseUrl = '/py/stream';
+        const cacheBuster = `?t=${Date.now()}&r=${Math.random()}&retry=${retryCount}`;
+
+        // Force browser to not use cached version
+        img.src = baseUrl + cacheBuster;
+
+        // Set a timeout for loading
+        loadTimeoutRef.current = setTimeout(() => {
+            if (streamStatus !== 'connected') {
+                handleLoadError('Stream load timeout');
+            }
+        }, LOAD_TIMEOUT);
+    }, [retryCount, streamStatus]);
+
+    // Handle successful image load
+    const handleLoad = useCallback(() => {
+        if (loadTimeoutRef.current) {
+            clearTimeout(loadTimeoutRef.current);
+        }
+        setIsLoading(false);
+        setStreamStatus('connected');
+        setError(null);
+        setRetryCount(0); // Reset retry count on success
+    }, []);
+
+    // Handle load errors with retry logic
+    const handleLoadError = useCallback((errorMessage?: string) => {
+        if (loadTimeoutRef.current) {
+            clearTimeout(loadTimeoutRef.current);
+        }
+
+        setIsLoading(false);
+        setStreamStatus('error');
+
+        if (retryCount < MAX_RETRY_ATTEMPTS) {
+            setError(`Connection failed. Retrying... (${retryCount + 1}/${MAX_RETRY_ATTEMPTS})`);
+            setRetryCount(prev => prev + 1);
+
+            // Auto-retry after delay
+            retryTimeoutRef.current = setTimeout(() => {
+                refreshStream();
+            }, RETRY_DELAY);
+        } else {
+            setError(errorMessage || 'Failed to load stream after multiple attempts. Please check your Raspberry Pi connection.');
+        }
+    }, [retryCount, refreshStream]);
+
+    // Manual refresh (resets retry count)
+    const manualRefresh = useCallback(() => {
+        if (retryTimeoutRef.current) {
+            clearTimeout(retryTimeoutRef.current);
+        }
+        setRetryCount(0);
+        refreshStream();
+    }, [refreshStream]);
+
+    // Setup image event listeners
     useEffect(() => {
         const img = videoRef.current;
         if (!img) return;
 
-        const handleLoad = () => {
-            setIsLoading(false);
-            setStreamStatus('connected');
-            setError(null);
-        };
+        // Remove any existing event listeners
+        img.removeEventListener('load', handleLoad);
+        img.removeEventListener('error', () => handleLoadError());
 
-        const handleError = () => {
-            setIsLoading(false);
-            setStreamStatus('error');
-            setError('Failed to load stream. Please check your connection.');
-        };
-
+        // Add new event listeners
         img.addEventListener('load', handleLoad);
-        img.addEventListener('error', handleError);
+        img.addEventListener('error', () => handleLoadError());
 
         return () => {
             img.removeEventListener('load', handleLoad);
-            img.removeEventListener('error', handleError);
+            img.removeEventListener('error', () => handleLoadError());
         };
-    }, []);
+    }, [handleLoad, handleLoadError]);
 
-    const toggleFullscreen = () => {
+    // Initial stream load
+    useEffect(() => {
+        refreshStream();
+
+        return () => {
+            if (retryTimeoutRef.current) {
+                clearTimeout(retryTimeoutRef.current);
+            }
+            if (loadTimeoutRef.current) {
+                clearTimeout(loadTimeoutRef.current);
+            }
+        };
+    }, []); // Empty dependency array - only run on mount
+
+    // Fullscreen toggle
+    const toggleFullscreen = useCallback(() => {
         if (!isFullscreen) {
             containerRef.current?.requestFullscreen?.();
             setIsFullscreen(true);
@@ -43,8 +130,9 @@ export default function StreamPage() {
             document.exitFullscreen?.();
             setIsFullscreen(false);
         }
-    };
+    }, [isFullscreen]);
 
+    // Handle fullscreen changes
     useEffect(() => {
         const handleFullscreenChange = () => {
             setIsFullscreen(!!document.fullscreenElement);
@@ -54,18 +142,19 @@ export default function StreamPage() {
         return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
     }, []);
 
-    const refreshStream = () => {
-        setIsLoading(true);
-        setStreamStatus('connecting');
-        setError(null);
-        const img = videoRef.current;
-        if (img) {
-            // Force refresh by adding timestamp
-            const url = new URL(img.src);
-            url.searchParams.set('t', Date.now().toString());
-            img.src = url.toString();
+    // Periodic health check (optional - uncomment if needed)
+    /*
+    useEffect(() => {
+        if (streamStatus === 'connected') {
+            const healthCheck = setInterval(() => {
+                // Refresh stream every 30 seconds when connected
+                refreshStream();
+            }, 30000);
+
+            return () => clearInterval(healthCheck);
         }
-    };
+    }, [streamStatus, refreshStream]);
+    */
 
     return (
         <div
@@ -96,6 +185,12 @@ export default function StreamPage() {
                                     {streamStatus}
                                 </span>
                             </div>
+                            {/* Retry counter */}
+                            {retryCount > 0 && (
+                                <span className="text-xs text-gray-400">
+                                    Retry {retryCount}/{MAX_RETRY_ATTEMPTS}
+                                </span>
+                            )}
                         </div>
                     </div>
                 </div>
@@ -112,7 +207,9 @@ export default function StreamPage() {
                             <div className="text-center">
                                 <div className="w-12 h-12 border-4 border-blue-500 border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
                                 <p className="text-white text-lg">Connecting to stream...</p>
-                                <p className="text-gray-400 text-sm">This may take a few moments</p>
+                                <p className="text-gray-400 text-sm">
+                                    {retryCount > 0 ? `Attempt ${retryCount + 1}/${MAX_RETRY_ATTEMPTS + 1}` : 'This may take a few moments'}
+                                </p>
                             </div>
                         </div>
                     )}
@@ -124,12 +221,19 @@ export default function StreamPage() {
                                 <div className="text-red-500 text-6xl mb-4">⚠️</div>
                                 <h3 className="text-white text-xl font-semibold mb-2">Stream Unavailable</h3>
                                 <p className="text-gray-400 mb-6">{error}</p>
-                                <button
-                                    onClick={refreshStream}
-                                    className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-lg transition-colors duration-200"
-                                >
-                                    🔄 Retry Connection
-                                </button>
+                                <div className="space-y-3">
+                                    <button
+                                        onClick={manualRefresh}
+                                        className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-lg transition-colors duration-200 w-full"
+                                    >
+                                        🔄 Retry Connection
+                                    </button>
+                                    {retryCount >= MAX_RETRY_ATTEMPTS && (
+                                        <p className="text-xs text-gray-500">
+                                            If the problem persists, check your Raspberry Pi is running and accessible at localhost:8000/stream
+                                        </p>
+                                    )}
+                                </div>
                             </div>
                         </div>
                     )}
@@ -137,18 +241,13 @@ export default function StreamPage() {
                     {/* Stream Image */}
                     <img
                         ref={videoRef}
-                        src="/py/stream"
                         alt="Raspberry Pi Live Stream"
                         className={`w-full h-full object-contain ${isLoading ? 'opacity-0' : 'opacity-100'} transition-opacity duration-300`}
-                        onLoad={() => {
-                            setIsLoading(false);
-                            setStreamStatus('connected');
-                            setError(null);
-                        }}
-                        onError={() => {
-                            setIsLoading(false);
-                            setStreamStatus('error');
-                            setError('Failed to load stream. Please check your connection.');
+                        style={{
+                            imageRendering: 'auto',
+                            // Prevent caching at the browser level
+                            maxWidth: '100%',
+                            height: 'auto'
                         }}
                     />
 
@@ -161,7 +260,8 @@ export default function StreamPage() {
                             <div className="text-white">
                                 <div className="text-sm font-medium">Resolution: 1640 × 1232</div>
                                 <div className="text-xs text-gray-300">
-                                    {streamStatus === 'connected' ? 'Live Stream Active' : 'Stream Offline'}
+                                    {streamStatus === 'connected' ? 'Live Stream Active' :
+                                        streamStatus === 'connecting' ? 'Attempting Connection...' : 'Stream Offline'}
                                 </div>
                             </div>
 
@@ -170,7 +270,7 @@ export default function StreamPage() {
 
                                 {/* Refresh Button */}
                                 <button
-                                    onClick={refreshStream}
+                                    onClick={manualRefresh}
                                     disabled={isLoading}
                                     className="bg-gray-700 hover:bg-gray-600 disabled:bg-gray-800 text-white p-2 rounded-lg transition-colors duration-200"
                                     title="Refresh Stream"
@@ -235,6 +335,10 @@ export default function StreamPage() {
                                     <span>Source:</span>
                                     <span className="text-white">Raspberry Pi Camera</span>
                                 </div>
+                                <div className="flex justify-between text-gray-300">
+                                    <span>Auto-retry:</span>
+                                    <span className="text-white">Enabled</span>
+                                </div>
                             </div>
                         </div>
 
@@ -263,6 +367,10 @@ export default function StreamPage() {
                                     <span>Endpoint:</span>
                                     <span className="text-white text-xs">/py/stream</span>
                                 </div>
+                                <div className="flex justify-between text-gray-300">
+                                    <span>Attempts:</span>
+                                    <span className="text-white">{retryCount + 1}</span>
+                                </div>
                             </div>
                         </div>
 
@@ -278,7 +386,7 @@ export default function StreamPage() {
                             </div>
                             <div className="space-y-3">
                                 <button
-                                    onClick={refreshStream}
+                                    onClick={manualRefresh}
                                     disabled={isLoading}
                                     className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-gray-600 text-white py-2 px-4 rounded-lg text-sm transition-colors duration-200"
                                 >
