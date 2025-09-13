@@ -1,8 +1,10 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback } from "react";
+import { useSession, signOut } from "next-auth/react";
 
 export default function StreamPage() {
+    const { data: session, status } = useSession();
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [isFullscreen, setIsFullscreen] = useState(false);
@@ -174,7 +176,32 @@ export default function StreamPage() {
                                 Live video feed from your Raspberry Pi camera
                             </p>
                         </div>
-                        <div className="flex items-center space-x-3">
+                        <div className="flex items-center space-x-4">
+                            {/* User Info */}
+                            {session?.user && (
+                                <div className="flex items-center space-x-3">
+                                    <div className="flex items-center space-x-2">
+                                        <div className="w-8 h-8 bg-blue-500 rounded-full flex items-center justify-center">
+                                            <span className="text-white text-sm font-medium">
+                                                {session.user.email?.[0].toUpperCase()}
+                                            </span>
+                                        </div>
+                                        <div className="hidden sm:block">
+                                            <div className="text-sm text-white font-medium">
+                                                {session.user.email}
+                                            </div>
+                                            <div className="text-xs text-gray-400">Authenticated</div>
+                                        </div>
+                                    </div>
+                                    <button
+                                        onClick={() => signOut()}
+                                        className="bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded-lg text-sm transition-colors duration-200"
+                                    >
+                                        Sign Out
+                                    </button>
+                                </div>
+                            )}
+
                             {/* Status Indicator */}
                             <div className="flex items-center space-x-2">
                                 <div className={`w-3 h-3 rounded-full ${streamStatus === 'connected' ? 'bg-green-500 animate-pulse' :
